@@ -361,6 +361,122 @@ async function bootSupabase(){
 window.addEventListener('load',bootSupabase);
 </script>
 
+
+<!-- Estoque separado: fresco e congelado -->
+<script>
+let freshAcaiStock=0, frozenAcaiStock=0, freezingEntries=[];
+function fmtLiters(v){return Number(v||0).toLocaleString('pt-BR',{maximumFractionDigits:2})+' L'}
+function renderAcaiStock(){
+ const f=document.getElementById('freshAcaiStock'),z=document.getElementById('frozenAcaiStock');
+ if(f){f.textContent=fmtLiters(freshAcaiStock);f.classList.toggle('stock-warning',freshAcaiStock<=5)}
+ if(z){z.textContent=fmtLiters(frozenAcaiStock);z.classList.toggle('stock-warning',frozenAcaiStock<=5)}
+ acaiStock=freshAcaiStock;
+}
+async function loadCloudStock(){
+ const {data,error}=await cloud.from('acai_stock_balances').select('stock_type,liters');
+ if(error){console.error(error);alert('Não foi possível carregar os estoques. Confira se a atualização do banco foi aplicada.');return}
+ freshAcaiStock=Number((data||[]).find(x=>x.stock_type==='fresh')?.liters||0);
+ frozenAcaiStock=Number((data||[]).find(x=>x.stock_type==='frozen')?.liters||0);
+ renderAcaiStock();
+ if(isAdmin()) await loadFreezingEntries();
+}
+async function loadFreezingEntries(){
+ const {data,error}=await cloud.from('freezing_entries').select('id,liters,created_at,entry_date').order('created_at',{ascending:false}).limit(1000);
+ if(error){console.error(error);return}
+ freezingEntries=data||[];
+ renderFreezingHistory();
+}
+function renderFreezingHistory(){
+ const el=document.getElementById('freezingHistory');if(!el)return;
+ const {mode,key}=getSelectedPeriod();
+ const rows=freezingEntries.filter(x=>mode==='month'?String(x.entry_date).slice(0,7)===key:x.entry_date===key);
+ const total=rows.reduce((a,x)=>a+Number(x.liters||0),0);
+ el.innerHTML='<div class="kpis"><div class="kpi"><span>Enviado para congelar no período</span><b>'+fmtLiters(total)+'</b></div></div>'+
+ (rows.length?'<table><tr><th>Data</th><th>Quantidade congelada</th></tr>'+rows.map(x=>'<tr><td>'+new Date(x.created_at).toLocaleString('pt-BR')+'</td><td><b>'+fmtLiters(x.liters)+'</b></td></tr>').join('')+'</table>':'<p class="small">Nenhum congelamento registrado neste período.</p>');
+}
+window.addItemFromModal= function(){
+ const p=products[modalProductIndex],q=num(document.getElementById('itemQty').value),price=num(document.getElementById('itemPrice').value);
+ if(q<=0||price<0)return alert('Informe quantidade e preço válidos.');
+ if(p.kind==='acai'){
+  const liters=p.unitLiters||1,stockType=document.getElementById('itemStockType')?.value||'fresh';
+  cart.push({productId:p.id,name:p.name,price:price*liters,qty:q,unitLiters:liters,literPrice:price,stockType});
+ }else{
+  let x=cart.find(x=>x.productId===p.id&&!x.literPrice);
+  if(x)x.qty+=q;else cart.push({productId:p.id,name:p.name,price:p.price,kind:p.kind,qty:q,unitLiters:p.unitLiters||0,stockType:'fresh'});
+ }
+ closeItemModal();renderCart();
+};
+const originalOpenItemForStock=window.openItem;
+window.openItem=function(i){
+ originalOpenItemForStock(i);
+ const p=products[i],row=document.getElementById('itemStockTypeRow');
+ if(row)row.style.display=p?.kind==='acai'?'block':'none';
+ const sel=document.getElementById('itemStockType');if(sel)sel.value='fresh';
+};
+window.finishSale=async function(){
+ if(!cart.length)return alert('Adicione pelo menos um produto.');
+ const total=finalTotal(),received=pay==='Dinheiro'?num(document.getElementById('received').value):total;
+ if(pay==='Dinheiro'&&received<total)return alert('O valor recebido é menor que o total.');
+ if(!currentUser?.id)return alert('Faça login novamente.');
+ await loadCloudStock();
+ const freshNeed=cart.reduce((a,x)=>a+(x.stockType==='frozen'?0:Number(x.unitLiters||0)*Number(x.qty||0)),0);
+ const frozenNeed=cart.reduce((a,x)=>a+(x.stockType==='frozen'?Number(x.unitLiters||0)*Number(x.qty||0):0),0);
+ if(freshNeed>freshAcaiStock+0.0001)return alert('Estoque de açaí fresco insuficiente. Disponível: '+fmtLiters(freshAcaiStock));
+ if(frozenNeed>frozenAcaiStock+0.0001)return alert('Estoque de açaí congelado insuficiente. Disponível: '+fmtLiters(frozenAcaiStock));
+ const saleId=crypto.randomUUID(),discount=subtotal()-total;
+ const saleRow={id:saleId,sold_at:new Date().toISOString(),payment_method:pay,subtotal:subtotal(),discount,total,received:pay==='Dinheiro'?received:null,change_amount:pay==='Dinheiro'?received-total:0,created_by:currentUser.id};
+ const itemRows=cart.map(x=>{const prod=products.find(p=>p.id===x.productId)||products.find(p=>p.name===x.name);return {sale_id:saleId,product_id:prod?.id||null,product_name:x.name,quantity:Number(x.qty),unit_price:Number(x.price),total:Number(x.price)*Number(x.qty),unit_liters:Number(x.unitLiters||0),stock_type:x.stockType||'fresh'}});
+ const {error}=await cloud.rpc('register_acai_sale',{p_sale:saleRow,p_items:itemRows});
+ if(error)return alert('Não foi possível registrar a venda: '+error.message);
+ alert('Venda finalizada!\nVendedor: '+(currentUser.nome||currentUser.user)+'\nTotal: '+money(total)+(pay==='Dinheiro'?'\nTroco: '+money(received-total):''));
+ clearCart();await loadCloudSales();await loadCloudStock();if(isAdmin())await loadCloudAdminData();
+};
+window.deleteSale=async function(id){
+ if(!isAdmin())return;const s=sales.find(x=>x.id===id);if(!s)return;
+ if(!confirm('Remover a venda de '+money(s.total)+' feita em '+new Date(s.date).toLocaleString('pt-BR')+'?'))return;
+ const {error}=await cloud.rpc('delete_acai_sale',{p_sale_id:id});
+ if(error)return alert('Erro ao remover venda: '+error.message);
+ await loadCloudSales();await loadCloudStock();renderFullSummary();
+};
+window.adjustAcaiStock=async function(){
+ if(!isAdmin())return;
+ await loadCloudStock();
+ const type=prompt('Qual estoque deseja ajustar? Digite F para fresco ou C para congelado.','F');
+ if(type===null)return;const stockType=/^c/i.test(type)?'frozen':'fresh';
+ const current=stockType==='frozen'?frozenAcaiStock:freshAcaiStock;
+ const raw=prompt('Informe a quantidade ATUAL de '+(stockType==='frozen'?'açaí congelado':'açaí fresco')+' em litros:',String(current).replace('.',','));
+ if(raw===null)return;const target=Number(String(raw).replace(',','.'));
+ if(!Number.isFinite(target)||target<0)return alert('Informe uma quantidade válida.');
+ const {error}=await cloud.rpc('adjust_acai_stock',{p_stock_type:stockType,p_target_liters:target,p_reason:'Ajuste manual'});
+ if(error)return alert('Erro ao ajustar estoque: '+error.message);
+ await loadCloudStock();
+};
+window.transferToFreezer=async function(){
+ if(!isAdmin())return;
+ const raw=document.getElementById('freezeLiters').value;
+ const liters=Number(String(raw).replace(',','.'));
+ if(!Number.isFinite(liters)||liters<=0)return alert('Informe quantos litros serão congelados.');
+ const {error}=await cloud.rpc('transfer_acai_to_frozen',{p_liters:liters});
+ if(error)return alert('Não foi possível registrar o congelamento: '+error.message);
+ document.getElementById('freezeLiters').value='';
+ await loadCloudStock();renderFullSummary();
+ alert(fmtLiters(liters)+' transferidos do estoque fresco para o congelado.');
+};
+const oldRenderFullSummaryStock=window.renderFullSummary;
+window.renderFullSummary=function(){oldRenderFullSummaryStock();if(isAdmin())renderFreezingHistory()};
+const oldAddItemPreviewStock=window.updateItemPreview;
+window.updateItemPreview=function(){oldAddItemPreviewStock();const p=products[modalProductIndex],el=document.getElementById('itemHint');if(p?.kind==='acai'&&el)el.textContent+=' • Escolha o estoque fresco ou congelado abaixo.'};
+window.addEventListener('load',()=>{
+ const card=document.querySelector('#venda .stock-card');
+ if(card)card.innerHTML='<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center"><div><span class="small">Estoque de açaí fresco</span><div class="stock-value" id="freshAcaiStock">0 L</div></div><div><span class="small">Estoque de açaí congelado</span><div class="stock-value" id="frozenAcaiStock">0 L</div></div></div><button class="btn primary admin-only" onclick="adjustAcaiStock()">Ajustar estoque</button>';
+ const modal=document.getElementById('itemModal');
+ if(modal){const hint=document.getElementById('itemHint');if(hint)hint.insertAdjacentHTML('afterend','<div id="itemStockTypeRow" style="display:none;margin-top:10px"><label>Estoque de onde sairá a venda</label><select id="itemStockType"><option value="fresh">Açaí fresco</option><option value="frozen">Açaí congelado</option></select></div>');}
+ const resumo=document.getElementById('resumo');
+ if(resumo){const box=document.createElement('div');box.className='card';box.innerHTML='<h2>Congelamento de açaí</h2><p class="small">Registre quantos litros foram retirados do estoque fresco e colocados no congelador.</p><div class="row"><div><label>Litros enviados para congelar</label><input id="freezeLiters" type="number" min="0.01" step="0.01" placeholder="Ex.: 8"></div><button class="btn primary admin-only" onclick="transferToFreezer()">Registrar congelamento</button></div><div id="freezingHistory" style="margin-top:12px"></div>';resumo.insertBefore(box,resumo.children[2]||null);}
+ renderAcaiStock();
+});
+</script>
+
 </body>
 </html>
 
