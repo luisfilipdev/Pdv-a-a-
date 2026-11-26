@@ -300,7 +300,7 @@ window.addItemFromModal=function(){const p=products[modalProductIndex],q=num(doc
 
 window.deleteSale=async function(id){
   if(!isAdmin())return;const s=sales.find(x=>x.id===id);if(!s)return;if(!confirm(`Remover a venda de ${money(s.total)} feita em ${new Date(s.date).toLocaleString('pt-BR')}?`))return;
-  const {error}=await cloud.from('sales').update({deleted_at:new Date().toISOString()}).eq('id',id);if(error)return alert('Erro ao remover venda: '+error.message);await loadCloudSales();renderFullSummary();
+  const {error}=await cloud.rpc('delete_acai_sale',{p_sale_id:id});if(error)return alert('Erro ao remover venda: '+error.message);await loadCloudSales();await loadCloudStock();renderFullSummary();
 };
 window.renderSalesMini=function(){
  const h=document.getElementById('salesMini');if(!h)return;
