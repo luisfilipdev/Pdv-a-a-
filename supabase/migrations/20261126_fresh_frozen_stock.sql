@@ -130,3 +130,28 @@ grant execute on function public.transfer_acai_to_frozen(numeric) to authenticat
 grant execute on function public.adjust_acai_stock(text,numeric,text) to authenticated;
 grant execute on function public.register_acai_sale(jsonb,jsonb) to authenticated;
 grant execute on function public.delete_acai_sale(uuid) to authenticated;
+
+
+-- Estoque fresco: ignora itens vendidos do estoque congelado.
+-- Registros antigos recebem stock_type='fresh' pelo DEFAULT acima.
+create or replace function public.get_acai_stock()
+returns numeric
+language sql
+stable
+security definer
+set search_path to 'public'
+as $function$
+  select greatest(
+    0,
+    coalesce((select sum(p.total_liters) from public.purchases p),0)
+    + coalesce((select sum(a.liters_delta) from public.stock_adjustments a),0)
+    - coalesce((
+      select sum(si.quantity * si.unit_liters)
+      from public.sale_items si
+      join public.sales s on s.id=si.sale_id
+      where s.deleted_at is null
+        and si.unit_liters > 0
+        and coalesce(si.stock_type,'fresh')='fresh'
+    ),0)
+  );
+$function$;
