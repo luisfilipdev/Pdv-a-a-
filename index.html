@@ -198,7 +198,7 @@ const cloud=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,{
 let sellerNames={};
 
 function cloudProduct(r){return {id:r.id,name:r.name,price:Number(r.price),kind:r.kind||'normal',unitLiters:Number(r.unit_liters||0),active:r.active!==false}}
-function cloudSale(r){return {id:r.id,date:r.sold_at,pay:r.payment_method,subtotal:Number(r.subtotal||0),discount:Number(r.discount||0),total:Number(r.total||0),received:r.received==null?null:Number(r.received),change:r.change_amount==null?0:Number(r.change_amount),createdBy:r.created_by,seller:sellerNames[r.created_by]||'Vendedor',items:(r.sale_items||[]).map(i=>({productId:i.product_id,name:i.product_name,qty:Number(i.quantity),price:Number(i.unit_price),unitLiters:Number(i.unit_liters||0)}))}}
+function cloudSale(r){return {id:r.id,date:r.sold_at,pay:r.payment_method,subtotal:Number(r.subtotal||0),discount:Number(r.discount||0),total:Number(r.total||0),received:r.received==null?null:Number(r.received),change:r.change_amount==null?0:Number(r.change_amount),createdBy:r.created_by,seller:sellerNames[r.created_by]||'Vendedor',items:(r.sale_items||[]).map(i=>({productId:i.product_id,name:i.product_name,qty:Number(i.quantity),price:Number(i.unit_price),unitLiters:Number(i.unit_liters||0),stockType:i.stock_type||'fresh'}))}}
 
 async function loadCloudProducts(){
   const {data,error}=await cloud.from('products').select('*').eq('active',true).order('name');
