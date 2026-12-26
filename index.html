@@ -63,7 +63,7 @@ input,select{width:100%;padding:11px;border:1px solid #ccc;border-radius:9px;fon
 <div id="cashArea" style="margin-top:10px"><label>Valor recebido</label><input id="received" type="number" min="0" step=".01" oninput="renderCart()" placeholder="Ex.: 50,00"><div class="total" style="font-size:20px" id="change">Troco: R$ 0,00</div></div>
 <button class="btn green" style="width:100%;margin-top:8px" onclick="finishSale()">FINALIZAR VENDA</button><button class="btn danger" style="width:100%;margin-top:8px" onclick="clearCart()">Limpar venda</button>
 </div></div>
-<div class="card" style="margin-top:14px"><div class="section-head"><h2>Vendas recentes</h2><button class="btn admin-only" onclick="showResumoFromVenda()">Ver resumo</button></div><div id="salesMini"></div></div>
+<div class="card" style="margin-top:14px"><div class="section-head"><div><h2>Vendas do dia</h2><p class="small" id="salesDateLabel">Consulte todas as vendas da data selecionada.</p></div><button class="btn admin-only" onclick="showResumoFromVenda()">Ver resumo</button></div><div style="max-width:260px;margin:10px 0"><label>Consultar vendas de outra data</label><input id="salesDate" type="date" onchange="changeSalesDate()"></div><div id="salesMini"></div></div>
 </section>
 
 <section id="caixa" class="page">
@@ -205,19 +205,28 @@ async function loadCloudProducts(){
   if(error)throw error;
   products=(data||[]).map(cloudProduct); renderProducts();
 }
+let salesViewDate=todayKey();
 async function loadCloudSales(){
   sellerNames={};
   if(isAdmin()){
     const pr=await cloud.from('profiles').select('id,username,nome');
     if(!pr.error)(pr.data||[]).forEach(x=>sellerNames[x.id]=x.nome||x.username||'Vendedor');
   }
-  let q=cloud.from('sales').select('*,sale_items(*)').is('deleted_at',null).order('sold_at',{ascending:false});
-  if(isAdmin()) q=q.limit(2000);
-  else { const d=new Date(); d.setHours(0,0,0,0); q=q.gte('sold_at',d.toISOString()).limit(200); }
-  const {data,error}=await q;
-  if(error)throw error;
-  sales=(data||[]).map(cloudSale).reverse();
-  renderSalesMini(); updateBox();
+  let allRows=[],offset=0,pageSize=1000;
+  const [year,month,day]=salesViewDate.split('-').map(Number);
+  const start=new Date(year,month-1,day),end=new Date(year,month-1,day+1);
+  while(true){
+    let q=cloud.from('sales').select('*,sale_items(*)').is('deleted_at',null).order('sold_at',{ascending:false}).range(offset,offset+pageSize-1);
+    if(!isAdmin())q=q.gte('sold_at',start.toISOString()).lt('sold_at',end.toISOString());
+    const {data,error}=await q;
+    if(error)throw error;
+    const page=data||[];
+    allRows=allRows.concat(page);
+    if(page.length<pageSize)break;
+    offset+=pageSize;
+  }
+  sales=allRows.map(cloudSale);
+  renderSalesMini();updateBox();
 }
 
 async function loadCloudAdminData(){
@@ -302,16 +311,28 @@ window.deleteSale=async function(id){
   if(!isAdmin())return;const s=sales.find(x=>x.id===id);if(!s)return;if(!confirm(`Remover a venda de ${money(s.total)} feita em ${new Date(s.date).toLocaleString('pt-BR')}?`))return;
   const {error}=await cloud.rpc('delete_acai_sale',{p_sale_id:id});if(error)return alert('Erro ao remover venda: '+error.message);await loadCloudSales();await loadCloudStock();renderFullSummary();
 };
+window.changeSalesDate=async function(){
+ const input=document.getElementById('salesDate');
+ if(!input?.value)return;
+ salesViewDate=input.value;
+ if(!isAdmin()){
+   const h=document.getElementById('salesMini');
+   if(h)h.innerHTML='<p class="small">Carregando vendas...</p>';
+   try{await loadCloudSales()}catch(e){console.error(e);alert('Não foi possível carregar as vendas desta data: '+e.message)}
+ }else renderSalesMini();
+};
 window.renderSalesMini=function(){
  const h=document.getElementById('salesMini');if(!h)return;
- const today=todayKey();
- const todaySales=sales.filter(s=>dateKey(s.date)===today);
- const todayLiters=todaySales.reduce((sum,s)=>sum+litersFromSale(s),0);
- const recent=todaySales.slice().sort((a,b)=>new Date(b.date)-new Date(a.date)).slice(0,15);
+ const dateInput=document.getElementById('salesDate');
+ if(dateInput&&dateInput.value!==salesViewDate)dateInput.value=salesViewDate;
+ const selected=sales.filter(s=>dateKey(s.date)===salesViewDate).slice().sort((a,b)=>new Date(b.date)-new Date(a.date));
+ const liters=selected.reduce((sum,s)=>sum+litersFromSale(s),0);
+ const dateLabel=new Date(salesViewDate+'T12:00:00').toLocaleDateString('pt-BR');
+ const label=document.getElementById('salesDateLabel');if(label)label.textContent='Exibindo todas as vendas de '+dateLabel+'.';
  const head=isAdmin()?'<th>Vendedor</th>':'';
  const action=isAdmin()?'<th></th>':'';
- const litersKpi=`<div class="kpis" style="margin-bottom:12px"><div class="kpi"><span>Açaí vendido hoje</span><b>${todayLiters.toLocaleString('pt-BR',{minimumFractionDigits:0,maximumFractionDigits:2})} L</b></div></div>`;
- const table=recent.length?`<table><tr><th>Data</th>${head}<th>Pagamento</th><th>Itens</th><th>Litros</th><th>Total</th>${action}</tr>${recent.map(s=>`<tr><td>${new Date(s.date).toLocaleString('pt-BR')}</td>${isAdmin()?`<td><b>${escapeHtml(s.seller||'—')}</b></td>`:''}<td><span class="badge">${s.pay}</span></td><td>${s.items.map(i=>escapeHtml(i.name)+' × '+i.qty).join('<br>')}</td><td>${litersFromSale(s).toLocaleString('pt-BR',{minimumFractionDigits:0,maximumFractionDigits:2})} L</td><td>${money(s.total)}</td>${isAdmin()?`<td><button class="btn danger" onclick="deleteSale('${s.id}')">Remover</button></td>`:''}</tr>`).join('')}</table>`:'<p class="small">Nenhuma venda registrada hoje.</p>';
+ const litersKpi='<div class="kpis" style="margin-bottom:12px"><div class="kpi"><span>Açaí vendido no dia</span><b>'+liters.toLocaleString('pt-BR',{minimumFractionDigits:0,maximumFractionDigits:2})+' L</b></div><div class="kpi"><span>Quantidade de vendas</span><b>'+selected.length+'</b></div></div>';
+ const table=selected.length?'<table><tr><th>Data</th>'+head+'<th>Pagamento</th><th>Itens</th><th>Litros</th><th>Total</th>'+action+'</tr>'+selected.map(s=>'<tr><td>'+new Date(s.date).toLocaleString('pt-BR')+'</td>'+(isAdmin()?'<td><b>'+escapeHtml(s.seller||'—')+'</b></td>':'')+'<td><span class="badge">'+escapeHtml(s.pay||'')+'</span></td><td>'+s.items.map(i=>escapeHtml(i.name)+' × '+i.qty).join('<br>')+'</td><td>'+litersFromSale(s).toLocaleString('pt-BR',{minimumFractionDigits:0,maximumFractionDigits:2})+' L</td><td>'+money(s.total)+'</td>'+(isAdmin()?'<td><button class="btn danger" onclick="deleteSale(\''+s.id+'\')">Remover</button></td>':'')+'</tr>').join('')+'</table>':'<p class="small">Nenhuma venda registrada em '+dateLabel+'.</p>';
  h.innerHTML=litersKpi+table;
 };
 
@@ -358,6 +379,7 @@ async function bootSupabase(){
   if(!profile?.active){await cloud.auth.signOut();currentUser=null;document.getElementById('loginScreen').style.display='flex';return;}
   currentUser={id:profile.id,user:profile.username,nome:profile.nome||profile.username,role:profile.role};applyPermissions();document.getElementById('loginScreen').style.display='none';await loadCloudData();
 }
+window.addEventListener('load',()=>{const d=document.getElementById('salesDate');if(d)d.value=salesViewDate;});
 window.addEventListener('load',bootSupabase);
 </script>
 
